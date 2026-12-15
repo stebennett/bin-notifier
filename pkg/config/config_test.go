@@ -119,8 +119,6 @@ locations:
 
 	assert.NoError(t, err)
 	assert.Len(t, cfg.Locations, 2)
-	assert.Empty(t, cfg.FromNumber)
-	assert.Empty(t, cfg.ToNumber)
 	assert.Equal(t, "dummy-bot-token", cfg.TelegramBotToken)
 	assert.Equal(t, "-1000123456789", cfg.TelegramChatID)
 
@@ -422,8 +420,6 @@ locations:
 	path := writeConfigFile(t, yaml)
 	cfg, err := loadConfigWithTelegramEnv(t, path)
 	assert.NoError(t, err)
-	assert.Empty(t, cfg.FromNumber)
-	assert.Empty(t, cfg.ToNumber)
 	assert.Equal(t, "dummy-bot-token", cfg.TelegramBotToken)
 	assert.Equal(t, "-1000123456789", cfg.TelegramChatID)
 }
@@ -447,8 +443,6 @@ locations:
 	path := writeConfigFile(t, yaml)
 	cfg, err := loadConfigWithTelegramEnv(t, path)
 	assert.NoError(t, err)
-	assert.Empty(t, cfg.FromNumber)
-	assert.Empty(t, cfg.ToNumber)
 	assert.Equal(t, "dummy-bot-token", cfg.TelegramBotToken)
 	assert.Equal(t, "-1000123456789", cfg.TelegramChatID)
 }

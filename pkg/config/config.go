@@ -59,14 +59,11 @@ type Location struct {
 }
 
 type Config struct {
-	TelegramBotToken string `yaml:"-"`
-	TelegramChatID   string `yaml:"-"`
-	// Deprecated: retained only while cmd/notifier migrates from Twilio.
-	FromNumber string     `yaml:"-"`
-	ToNumber   string     `yaml:"-"`
-	Locations  []Location `yaml:"locations"`
-	DryRun     bool       `yaml:"-"`
-	TodayDate  string     `yaml:"-"`
+	TelegramBotToken string     `yaml:"-"`
+	TelegramChatID   string     `yaml:"-"`
+	Locations        []Location `yaml:"locations"`
+	DryRun           bool       `yaml:"-"`
+	TodayDate        string     `yaml:"-"`
 }
 
 func LoadConfig(path string) (Config, error) {
