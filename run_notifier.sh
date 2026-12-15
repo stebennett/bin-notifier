@@ -1,10 +1,7 @@
-#!/bin/bash
+#!/usr/bin/env bash
+set -euo pipefail
 
-# This script is used to run the notifier service
-
-go run cmd/notifier/main.go \
-    -p ${POSTCODE} \
-    -a ${ADDRESS_CODE} \
-    -f ${FROM_NUMBER} \
-    -n ${TO_NUMBER} \
-    -r ${COLLECTION_DAY}
+# Wrapper for the notifier CLI. Pass -c config.yaml or set BN_CONFIG_FILE;
+# BN_TELEGRAM_BOT_TOKEN and BN_TELEGRAM_CHAT_ID must come from the environment.
+cd "$(dirname "$0")"
+exec go run ./cmd/notifier "$@"

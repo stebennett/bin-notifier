@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 #
 # Manual test script for multi-schedule collection days feature.
-# Builds a Docker image and runs test scenarios in dry-run mode.
+# Builds a Docker image and runs the existing scenarios in dry-run mode.
+# Each container gets inert Telegram token/chat ID placeholders; -x makes no API call.
 #
 # Usage: ./scripts/manual-test.sh -p "RG12 1AB" -a 12345 [-w "RG40 1AB" -z 67890]
 #
@@ -85,8 +86,8 @@ run_scenario() {
 
   local output exit_code
   output=$(docker run --rm \
-    -e TWILIO_ACCOUNT_SID=test \
-    -e TWILIO_AUTH_TOKEN=test \
+    -e BN_TELEGRAM_BOT_TOKEN=dummy-bot-token \
+    -e BN_TELEGRAM_CHAT_ID=dummy-chat-id \
     -v "${config_file}:/config.yaml:ro" \
     "${IMAGE_NAME}" -c /config.yaml ${extra_flags} 2>&1) && exit_code=0 || exit_code=$?
 
@@ -205,8 +206,6 @@ echo -e "\n${BOLD}═══ Group 1: Config Validation ═══${NC}"
 # Scenario 1: Missing collection_days rejected
 CFG1="${TMPDIR_BASE}/cfg1.yaml"
 write_config "${CFG1}" <<'YAML'
-from_number: "+10000000000"
-to_number: "+10000000001"
 locations:
   - label: "Test"
     scraper: "bracknell"
@@ -218,8 +217,6 @@ run_scenario 1 "Missing collection_days rejected" "${CFG1}" "-x" "nonzero" "coll
 # Scenario 2: Empty types rejected
 CFG2="${TMPDIR_BASE}/cfg2.yaml"
 write_config "${CFG2}" <<'YAML'
-from_number: "+10000000000"
-to_number: "+10000000001"
 locations:
   - label: "Test"
     scraper: "bracknell"
@@ -234,8 +231,6 @@ run_scenario 2 "Empty types rejected" "${CFG2}" "-x" "nonzero" "types must have 
 # Scenario 3: Missing reference_date for fortnightly
 CFG3="${TMPDIR_BASE}/cfg3.yaml"
 write_config "${CFG3}" <<'YAML'
-from_number: "+10000000000"
-to_number: "+10000000001"
 locations:
   - label: "Test"
     scraper: "bracknell"
@@ -251,8 +246,6 @@ run_scenario 3 "Missing reference_date for fortnightly" "${CFG3}" "-x" "nonzero"
 # Scenario 4: Invalid reference_date weekday
 CFG4="${TMPDIR_BASE}/cfg4.yaml"
 write_config "${CFG4}" <<'YAML'
-from_number: "+10000000000"
-to_number: "+10000000001"
 locations:
   - label: "Test"
     scraper: "bracknell"
@@ -275,8 +268,6 @@ echo -e "Running a discovery scrape to find actual collection days..."
 
 DISC_CFG="${TMPDIR_BASE}/discovery.yaml"
 cat > "${DISC_CFG}" <<YAML
-from_number: "+10000000000"
-to_number: "+10000000001"
 locations:
   - label: "Discovery"
     scraper: "bracknell"
@@ -289,8 +280,8 @@ YAML
 
 # Run discovery — we use a Monday date so it won't match and we just see the log output
 DISC_OUTPUT=$(docker run --rm \
-  -e TWILIO_ACCOUNT_SID=test \
-  -e TWILIO_AUTH_TOKEN=test \
+  -e BN_TELEGRAM_BOT_TOKEN=dummy-bot-token \
+  -e BN_TELEGRAM_CHAT_ID=dummy-chat-id \
   -v "${DISC_CFG}:/config.yaml:ro" \
   "${IMAGE_NAME}" -c /config.yaml -x -d 2026-03-01 2>&1) || true
 
@@ -339,8 +330,6 @@ echo -e "\n${BOLD}═══ Group 2: Real Scraping ═══${NC}"
 # Scenario 5: Scraping works with new config format
 CFG5="${TMPDIR_BASE}/cfg5.yaml"
 cat > "${CFG5}" <<YAML
-from_number: "+10000000000"
-to_number: "+10000000001"
 locations:
   - label: "TestHome"
     scraper: "bracknell"
@@ -356,8 +345,6 @@ run_scenario 5 "Scraping works with new config format" "${CFG5}" "-x -d ${DAY_BE
 # Use the real collection date as the reference date (it's on-week by definition)
 CFG6="${TMPDIR_BASE}/cfg6.yaml"
 cat > "${CFG6}" <<YAML
-from_number: "+10000000000"
-to_number: "+10000000001"
 locations:
   - label: "TestHome"
     scraper: "bracknell"
@@ -381,8 +368,6 @@ OFF_WEEK_DAY_BEFORE=$(offset_weeks "${DAY_BEFORE}" 1)
 OFF_WEEK_TOMORROW=$(offset_weeks "${FIRST_COLLECTION_DATE}" 1)
 CFG7="${TMPDIR_BASE}/cfg7.yaml"
 cat > "${CFG7}" <<YAML
-from_number: "+10000000000"
-to_number: "+10000000001"
 locations:
   - label: "TestHome"
     scraper: "bracknell"
@@ -410,8 +395,6 @@ fi
 
 CFG8="${TMPDIR_BASE}/cfg8.yaml"
 cat > "${CFG8}" <<YAML
-from_number: "+10000000000"
-to_number: "+10000000001"
 locations:
   - label: "TestHome"
     scraper: "bracknell"
@@ -437,8 +420,6 @@ if [[ -n "${WOK_POSTCODE}" && -n "${WOK_ADDRESS_CODE}" ]]; then
 
   WOK_DISC_CFG="${TMPDIR_BASE}/wok_discovery.yaml"
   cat > "${WOK_DISC_CFG}" <<YAML
-from_number: "+10000000000"
-to_number: "+10000000001"
 locations:
   - label: "WokDiscovery"
     scraper: "wokingham"
@@ -450,8 +431,8 @@ locations:
 YAML
 
   WOK_DISC_OUTPUT=$(docker run --rm \
-    -e TWILIO_ACCOUNT_SID=test \
-    -e TWILIO_AUTH_TOKEN=test \
+    -e BN_TELEGRAM_BOT_TOKEN=dummy-bot-token \
+    -e BN_TELEGRAM_CHAT_ID=dummy-chat-id \
     -v "${WOK_DISC_CFG}:/config.yaml:ro" \
     "${IMAGE_NAME}" -c /config.yaml -x -d 2026-03-01 2>&1) || true
 
@@ -478,8 +459,6 @@ YAML
     # Scenario 9: Wokingham scraping works with collection day config
     CFG9="${TMPDIR_BASE}/cfg9.yaml"
     cat > "${CFG9}" <<YAML
-from_number: "+10000000000"
-to_number: "+10000000001"
 locations:
   - label: "WokTest"
     scraper: "wokingham"
@@ -494,8 +473,6 @@ YAML
     # Scenario 10: Wokingham fortnightly on-week
     CFG10="${TMPDIR_BASE}/cfg10.yaml"
     cat > "${CFG10}" <<YAML
-from_number: "+10000000000"
-to_number: "+10000000001"
 locations:
   - label: "WokTest"
     scraper: "wokingham"
@@ -513,8 +490,6 @@ YAML
     WOK_OFF_WEEK_DAY_BEFORE=$(offset_weeks "${WOK_DAY_BEFORE}" 1)
     CFG11="${TMPDIR_BASE}/cfg11.yaml"
     cat > "${CFG11}" <<YAML
-from_number: "+10000000000"
-to_number: "+10000000001"
 locations:
   - label: "WokTest"
     scraper: "wokingham"
@@ -531,8 +506,6 @@ YAML
     # Scenario 12: Wokingham with multiple locations (Bracknell + Wokingham)
     CFG12="${TMPDIR_BASE}/cfg12.yaml"
     cat > "${CFG12}" <<YAML
-from_number: "+10000000000"
-to_number: "+10000000001"
 locations:
   - label: "BracknellHome"
     scraper: "bracknell"
