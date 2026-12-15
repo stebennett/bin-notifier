@@ -29,7 +29,12 @@ func NewTelegramClient(token, chatID string, httpClient *http.Client) *TelegramC
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: telegramTimeout}
 	}
-	return &TelegramClient{token: token, chatID: chatID, http: httpClient}
+	// Clone so an injected client's redirect policy and timeout remain untouched.
+	client := *httpClient
+	client.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	return &TelegramClient{token: token, chatID: chatID, http: &client}
 }
 
 // Send posts one message, or only logs its intended destination and text in dry-run mode.

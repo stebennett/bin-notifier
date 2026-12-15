@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -118,6 +119,78 @@ func TestTelegramTimeoutDoesNotLeakToken(t *testing.T) {
 		t.Fatal("timeout must fail")
 	} else if strings.Contains(err.Error(), token) || strings.Contains(err.Error(), "/sendMessage") {
 		t.Fatalf("timeout leaked token or URL: %v", err)
+	}
+}
+
+func TestTelegramRejectsRedirectsWithoutReplayingMessage(t *testing.T) {
+	for _, status := range []int{http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		for _, destination := range []string{"https://evil.example/inbox", "http://evil.example/inbox"} {
+			for _, customPolicy := range []bool{false, true} {
+				name := strconv.Itoa(status) + "/" + destination + "/custom=" + strconv.FormatBool(customPolicy)
+				t.Run(name, func(t *testing.T) {
+					const token = "dummy-secret-token"
+					const message = "private bin reminder"
+					calls := 0
+					redirectChecks := 0
+					httpClient := &http.Client{
+						Timeout: 2 * time.Second,
+						Transport: telegramRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+							calls++
+							if calls == 1 {
+								resp := telegramResponse(status, "")
+								resp.Header.Set("Location", destination)
+								return resp, nil
+							}
+							// A second request would replay the private text to an untrusted host.
+							if req.Body != nil {
+								body, err := io.ReadAll(req.Body)
+								if err != nil {
+									t.Fatal(err)
+								}
+								fields, err := url.ParseQuery(string(body))
+								if err != nil {
+									t.Fatal(err)
+								}
+								if fields.Get("text") == message {
+									t.Log("private message was replayed in a redirect")
+								}
+							}
+							return telegramResponse(http.StatusOK, `{"ok":true}`), nil
+						}),
+					}
+					if customPolicy {
+						httpClient.CheckRedirect = func(*http.Request, []*http.Request) error {
+							redirectChecks++
+							return nil
+						}
+					}
+					client := NewTelegramClient(token, "12345", httpClient)
+					err := client.Send(message, false)
+					if calls != 1 {
+						t.Errorf("requests = %d, want 1: redirect followed", calls)
+					}
+					if err == nil {
+						t.Error("redirect must fail instead of accepting redirected response")
+					} else if strings.Contains(err.Error(), token) || strings.Contains(err.Error(), destination) {
+						t.Errorf("redirect error exposed token or destination: %v", err)
+					}
+					if redirectChecks != 0 {
+						t.Errorf("injected redirect policy invoked %d times, want zero", redirectChecks)
+					}
+					if httpClient.Timeout != 2*time.Second {
+						t.Errorf("injected client timeout changed to %s", httpClient.Timeout)
+					}
+					if customPolicy && httpClient.CheckRedirect == nil || !customPolicy && httpClient.CheckRedirect != nil {
+						t.Error("injected client's redirect policy was modified")
+					}
+					if customPolicy && httpClient.CheckRedirect != nil {
+						if err := httpClient.CheckRedirect(nil, nil); err != nil || redirectChecks != 1 {
+							t.Error("injected client's original redirect policy was replaced")
+						}
+					}
+				})
+			}
+		}
 	}
 }
 
