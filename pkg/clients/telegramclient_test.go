@@ -194,6 +194,42 @@ func TestTelegramRejectsRedirectsWithoutReplayingMessage(t *testing.T) {
 	}
 }
 
+func TestTelegramDefaultClientRejectsRedirects(t *testing.T) {
+	for _, status := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		for _, destination := range []string{"https://evil.example/inbox", "http://evil.example/inbox"} {
+			t.Run(strconv.Itoa(status)+"/"+destination, func(t *testing.T) {
+				const token = "dummy-secret-token"
+				client := NewTelegramClient(token, "12345", nil)
+				if client.http == nil || client.http.Timeout != telegramTimeout {
+					t.Fatal("default client must have a bounded timeout")
+				}
+				requests := 0
+				client.http.Transport = telegramRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+					requests++
+					if requests == 1 {
+						if req.URL.Scheme != "https" || req.URL.Host != "api.telegram.org" {
+							t.Error("initial request did not target Telegram over HTTPS")
+						}
+						resp := telegramResponse(status, "")
+						resp.Header.Set("Location", destination)
+						return resp, nil
+					}
+					return telegramResponse(http.StatusOK, `{"ok":true}`), nil
+				})
+				err := client.Send("private reminder", false)
+				if requests != 1 {
+					t.Errorf("requests = %d, want 1: default client followed redirect", requests)
+				}
+				if err == nil || !strings.Contains(err.Error(), strconv.Itoa(status)) {
+					t.Errorf("redirect should fail with HTTP status %d, got %v", status, err)
+				} else if strings.Contains(err.Error(), token) || strings.Contains(err.Error(), destination) {
+					t.Errorf("redirect error leaked token or destination: %v", err)
+				}
+			})
+		}
+	}
+}
+
 func TestTelegramDryRunMakesNoRequest(t *testing.T) {
 	calls := 0
 	client := NewTelegramClient("dummy-token", "12345", &http.Client{Transport: telegramRoundTripFunc(func(req *http.Request) (*http.Response, error) {
