@@ -26,8 +26,8 @@ func ParseFlags(args []string) (Flags, error) {
 	var f Flags
 	fs.StringVar(&f.ConfigFile, "c", configDefault, "path to YAML config file")
 	fs.StringVar(&f.ConfigFile, "config", configDefault, "path to YAML config file")
-	fs.BoolVar(&f.DryRun, "x", dryRunDefault, "dry-run mode (no SMS sent)")
-	fs.BoolVar(&f.DryRun, "dryrun", dryRunDefault, "dry-run mode (no SMS sent)")
+	fs.BoolVar(&f.DryRun, "x", dryRunDefault, "dry-run mode (no message sent)")
+	fs.BoolVar(&f.DryRun, "dryrun", dryRunDefault, "dry-run mode (no message sent)")
 	fs.StringVar(&f.TodayDate, "d", todayDateDefault, "override today's date (YYYY-MM-DD)")
 	fs.StringVar(&f.TodayDate, "todaydate", todayDateDefault, "override today's date (YYYY-MM-DD)")
 
@@ -59,8 +59,11 @@ type Location struct {
 }
 
 type Config struct {
-	FromNumber string     `yaml:"from_number"`
-	ToNumber   string     `yaml:"to_number"`
+	TelegramBotToken string `yaml:"-"`
+	TelegramChatID   string `yaml:"-"`
+	// Deprecated: retained only while cmd/notifier migrates from Twilio.
+	FromNumber string     `yaml:"-"`
+	ToNumber   string     `yaml:"-"`
 	Locations  []Location `yaml:"locations"`
 	DryRun     bool       `yaml:"-"`
 	TodayDate  string     `yaml:"-"`
@@ -77,12 +80,8 @@ func LoadConfig(path string) (Config, error) {
 		return Config{}, err
 	}
 
-	if cfg.FromNumber == "" {
-		cfg.FromNumber = os.Getenv("BN_FROM_NUMBER")
-	}
-	if cfg.ToNumber == "" {
-		cfg.ToNumber = os.Getenv("BN_TO_NUMBER")
-	}
+	cfg.TelegramBotToken = os.Getenv("BN_TELEGRAM_BOT_TOKEN")
+	cfg.TelegramChatID = os.Getenv("BN_TELEGRAM_CHAT_ID")
 
 	if err := validate(&cfg); err != nil {
 		return Config{}, err
@@ -91,7 +90,7 @@ func LoadConfig(path string) (Config, error) {
 	return cfg, nil
 }
 
-// LoadConfigForMCP loads config for the MCP server, skipping phone number validation.
+// LoadConfigForMCP loads locations without requiring notification credentials.
 func LoadConfigForMCP(path string) (Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -111,11 +110,11 @@ func LoadConfigForMCP(path string) (Config, error) {
 }
 
 func validate(cfg *Config) error {
-	if cfg.FromNumber == "" {
-		return fmt.Errorf("from_number is required")
+	if cfg.TelegramBotToken == "" {
+		return fmt.Errorf("BN_TELEGRAM_BOT_TOKEN is required")
 	}
-	if cfg.ToNumber == "" {
-		return fmt.Errorf("to_number is required")
+	if cfg.TelegramChatID == "" {
+		return fmt.Errorf("BN_TELEGRAM_CHAT_ID is required")
 	}
 	return validateLocations(cfg)
 }
