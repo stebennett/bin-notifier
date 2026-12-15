@@ -1,0 +1,136 @@
+package clients
+
+import (
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+)
+
+type telegramRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f telegramRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func telegramResponse(status int, body string) *http.Response {
+	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}
+}
+
+func TestTelegramSendPlainText(t *testing.T) {
+	const token = "dummy-token"
+	const chatID = "-1001234567890123456"
+	const text = "Home: Tomorrows bin collections are: Paper & Glass <plain>"
+	calls := 0
+	client := NewTelegramClient(token, chatID, &http.Client{Transport: telegramRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		calls++
+		if req.Method != http.MethodPost || req.URL.Scheme != "https" || req.URL.Host != "api.telegram.org" || req.URL.Path != "/bot"+token+"/sendMessage" {
+			t.Errorf("unexpected Telegram request method or destination")
+		}
+		if got := req.Header.Get("Content-Type"); got != "application/x-www-form-urlencoded" {
+			t.Errorf("Content-Type = %q", got)
+		}
+		body, err := io.ReadAll(req.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fields, err := url.ParseQuery(string(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := fields.Get("chat_id"); got != chatID {
+			t.Errorf("chat_id = %q, want %q", got, chatID)
+		}
+		if got := fields.Get("text"); got != text {
+			t.Errorf("text = %q, want %q", got, text)
+		}
+		if _, ok := fields["parse_mode"]; ok {
+			t.Error("parse_mode must be omitted")
+		}
+		return telegramResponse(http.StatusOK, `{"ok":true,"result":{"message_id":1}}`), nil
+	})})
+
+	if err := client.Send(text, false); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("requests = %d, want 1", calls)
+	}
+}
+
+func TestTelegramRejectsHTTPFailureWithoutLeakingBody(t *testing.T) {
+	const token = "dummy-secret-token"
+	client := NewTelegramClient(token, "12345", &http.Client{Transport: telegramRoundTripFunc(func(*http.Request) (*http.Response, error) {
+		return telegramResponse(http.StatusTooManyRequests, `{"ok":false,"description":"secret data dummy-secret-token"}`), nil
+	})})
+	if err := client.Send("message", false); err == nil {
+		t.Fatal("HTTP 429 must fail")
+	} else if !strings.Contains(err.Error(), "429") || strings.Contains(err.Error(), token) || strings.Contains(err.Error(), "secret data") {
+		t.Fatalf("status error must contain status but not response body or token: %v", err)
+	}
+}
+
+func TestTelegramRejectsOKFalseEvenOnHTTP200(t *testing.T) {
+	client := NewTelegramClient("dummy-token", "12345", &http.Client{Transport: telegramRoundTripFunc(func(*http.Request) (*http.Response, error) {
+		return telegramResponse(http.StatusOK, `{"ok":false,"description":"secret detail"}`), nil
+	})})
+	if err := client.Send("message", false); err == nil {
+		t.Fatal("ok:false must fail")
+	} else if strings.Contains(err.Error(), "secret detail") {
+		t.Fatalf("API description leaked: %v", err)
+	}
+}
+
+func TestTelegramRejectsMalformedJSON(t *testing.T) {
+	client := NewTelegramClient("dummy-token", "12345", &http.Client{Transport: telegramRoundTripFunc(func(*http.Request) (*http.Response, error) {
+		return telegramResponse(http.StatusOK, `{"ok":`), nil
+	})})
+	if err := client.Send("message", false); err == nil {
+		t.Fatal("malformed JSON must fail")
+	}
+}
+
+func TestTelegramNetworkErrorDoesNotLeakToken(t *testing.T) {
+	const token = "dummy-secret-token"
+	client := NewTelegramClient(token, "12345", &http.Client{Transport: telegramRoundTripFunc(func(*http.Request) (*http.Response, error) {
+		return nil, errors.New("network error dummy-secret-token")
+	})})
+	if err := client.Send("message", false); err == nil {
+		t.Fatal("network error must fail")
+	} else if strings.Contains(err.Error(), token) || strings.Contains(err.Error(), "/sendMessage") {
+		t.Fatalf("network error leaked token or URL: %v", err)
+	}
+}
+
+func TestTelegramTimeoutDoesNotLeakToken(t *testing.T) {
+	const token = "dummy-secret-token"
+	client := NewTelegramClient(token, "12345", &http.Client{
+		Timeout: 5 * time.Millisecond,
+		Transport: telegramRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			<-req.Context().Done()
+			return nil, req.Context().Err()
+		}),
+	})
+	if err := client.Send("message", false); err == nil {
+		t.Fatal("timeout must fail")
+	} else if strings.Contains(err.Error(), token) || strings.Contains(err.Error(), "/sendMessage") {
+		t.Fatalf("timeout leaked token or URL: %v", err)
+	}
+}
+
+func TestTelegramDryRunMakesNoRequest(t *testing.T) {
+	calls := 0
+	client := NewTelegramClient("dummy-token", "12345", &http.Client{Transport: telegramRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		calls++
+		return telegramResponse(http.StatusOK, `{"ok":true}`), nil
+	})})
+	if err := client.Send("a reminder", true); err != nil {
+		t.Fatalf("dry-run Send: %v", err)
+	}
+	if calls != 0 {
+		t.Fatalf("dry-run made %d requests", calls)
+	}
+}
