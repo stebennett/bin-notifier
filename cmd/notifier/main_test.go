@@ -20,21 +20,23 @@ func (m *mockScraper) ScrapeBinTimes(postcode string, address string) ([]scraper
 	return m.binTimes, m.err
 }
 
-// mockSMSClient is a mock implementation of SMSClient for testing
-type mockSMSClient struct {
-	calls []smsCall
+// mockSender records notification attempts.
+type mockSender struct {
+	calls []sendCall
 	err   error
+	errs  []error
 }
 
-type smsCall struct {
-	from   string
-	to     string
+type sendCall struct {
 	body   string
 	dryRun bool
 }
 
-func (m *mockSMSClient) SendSms(from string, to string, body string, dryRun bool) error {
-	m.calls = append(m.calls, smsCall{from: from, to: to, body: body, dryRun: dryRun})
+func (m *mockSender) Send(body string, dryRun bool) error {
+	m.calls = append(m.calls, sendCall{body: body, dryRun: dryRun})
+	if len(m.calls) <= len(m.errs) {
+		return m.errs[len(m.calls)-1]
+	}
 	return m.err
 }
 
@@ -50,8 +52,6 @@ func newMockFactory(scrapers map[string]*mockScraper) ScraperFactory {
 
 func createTestConfig() config.Config {
 	return config.Config{
-		FromNumber: "+1234567890",
-		ToNumber:   "+0987654321",
 		Locations: []config.Location{
 			{
 				Label:       "Home",
@@ -70,9 +70,9 @@ func createTestConfig() config.Config {
 	}
 }
 
-func TestNotifier_SendsSmsWhenCollectionTomorrow(t *testing.T) {
-	today := time.Date(2024, 1, 15, 10, 0, 0, 0, time.UTC)    // Monday
-	tomorrow := time.Date(2024, 1, 16, 0, 0, 0, 0, time.UTC)  // Tuesday
+func TestNotifier_SendsCombinedMessageWhenCollectionTomorrow(t *testing.T) {
+	today := time.Date(2024, 1, 15, 10, 0, 0, 0, time.UTC)   // Monday
+	tomorrow := time.Date(2024, 1, 16, 0, 0, 0, 0, time.UTC) // Tuesday
 
 	mockScr := &mockScraper{
 		binTimes: []scraper.BinTime{
@@ -80,11 +80,11 @@ func TestNotifier_SendsSmsWhenCollectionTomorrow(t *testing.T) {
 			{Type: "Recycling", CollectionTime: tomorrow},
 		},
 	}
-	mockSMS := &mockSMSClient{}
+	sender := &mockSender{}
 
 	notifier := &Notifier{
 		ScraperFactory: newMockFactory(map[string]*mockScraper{"bracknell": mockScr}),
-		SMSClient:      mockSMS,
+		Sender:         sender,
 		Clock:          func() time.Time { return today },
 	}
 
@@ -94,29 +94,28 @@ func TestNotifier_SendsSmsWhenCollectionTomorrow(t *testing.T) {
 	assert.Len(t, results, 1)
 	r := results[0]
 	assert.Nil(t, r.Error)
-	assert.True(t, r.SMSSent)
+	assert.True(t, r.Sent)
 	assert.Equal(t, 2, len(r.Collections))
-	assert.Len(t, mockSMS.calls, 1)
-	assert.Equal(t, cfg.FromNumber, mockSMS.calls[0].from)
-	assert.Equal(t, cfg.ToNumber, mockSMS.calls[0].to)
-	assert.Contains(t, mockSMS.calls[0].body, "General Waste")
-	assert.Contains(t, mockSMS.calls[0].body, "Recycling")
+	assert.Len(t, sender.calls, 1)
+	assert.Equal(t, "Home: Tomorrows bin collections are: General Waste, Recycling", r.Message)
+	assert.Equal(t, r.Message, sender.calls[0].body)
+	assert.False(t, sender.calls[0].dryRun)
 }
 
 func TestNotifier_MessagePrefixedWithLabel(t *testing.T) {
 	today := time.Date(2024, 1, 15, 10, 0, 0, 0, time.UTC)   // Monday
-	tomorrow := time.Date(2024, 1, 16, 0, 0, 0, 0, time.UTC)  // Tuesday
+	tomorrow := time.Date(2024, 1, 16, 0, 0, 0, 0, time.UTC) // Tuesday
 
 	mockScr := &mockScraper{
 		binTimes: []scraper.BinTime{
 			{Type: "General Waste", CollectionTime: tomorrow},
 		},
 	}
-	mockSMS := &mockSMSClient{}
+	sender := &mockSender{}
 
 	notifier := &Notifier{
 		ScraperFactory: newMockFactory(map[string]*mockScraper{"bracknell": mockScr}),
-		SMSClient:      mockSMS,
+		Sender:         sender,
 		Clock:          func() time.Time { return today },
 	}
 
@@ -127,20 +126,20 @@ func TestNotifier_MessagePrefixedWithLabel(t *testing.T) {
 	assert.Contains(t, results[0].Message, "Home:")
 }
 
-func TestNotifier_SendsSmsOnRegularDayNoCollections(t *testing.T) {
+func TestNotifier_SendsWarningOnRegularDayNoCollections(t *testing.T) {
 	today := time.Date(2024, 1, 15, 10, 0, 0, 0, time.UTC)   // Monday
-	nextWeek := time.Date(2024, 1, 22, 0, 0, 0, 0, time.UTC)  // Monday +1 week
+	nextWeek := time.Date(2024, 1, 22, 0, 0, 0, 0, time.UTC) // Monday +1 week
 
 	mockScr := &mockScraper{
 		binTimes: []scraper.BinTime{
 			{Type: "General Waste", CollectionTime: nextWeek},
 		},
 	}
-	mockSMS := &mockSMSClient{}
+	sender := &mockSender{}
 
 	notifier := &Notifier{
 		ScraperFactory: newMockFactory(map[string]*mockScraper{"bracknell": mockScr}),
-		SMSClient:      mockSMS,
+		Sender:         sender,
 		Clock:          func() time.Time { return today },
 	}
 
@@ -150,25 +149,26 @@ func TestNotifier_SendsSmsOnRegularDayNoCollections(t *testing.T) {
 	assert.Len(t, results, 1)
 	r := results[0]
 	assert.Nil(t, r.Error)
-	assert.True(t, r.SMSSent)
-	assert.Contains(t, r.Message, "Expected General Waste, Recycling collection tomorrow (Tuesday) but none scheduled.")
+	assert.True(t, r.Sent)
+	assert.Equal(t, "Home: Expected General Waste, Recycling collection tomorrow (Tuesday) but none scheduled.", r.Message)
+	assert.Equal(t, []sendCall{{body: r.Message, dryRun: false}}, sender.calls)
 	assert.Equal(t, 0, len(r.Collections))
 }
 
-func TestNotifier_NoSmsWhenNoCollectionsAndNotRegularDay(t *testing.T) {
+func TestNotifier_NoSendWhenNoCollectionsAndNotRegularDay(t *testing.T) {
 	today := time.Date(2024, 1, 15, 10, 0, 0, 0, time.UTC)   // Monday
-	nextWeek := time.Date(2024, 1, 22, 0, 0, 0, 0, time.UTC)  // Monday +1 week
+	nextWeek := time.Date(2024, 1, 22, 0, 0, 0, 0, time.UTC) // Monday +1 week
 
 	mockScr := &mockScraper{
 		binTimes: []scraper.BinTime{
 			{Type: "General Waste", CollectionTime: nextWeek},
 		},
 	}
-	mockSMS := &mockSMSClient{}
+	sender := &mockSender{}
 
 	notifier := &Notifier{
 		ScraperFactory: newMockFactory(map[string]*mockScraper{"bracknell": mockScr}),
-		SMSClient:      mockSMS,
+		Sender:         sender,
 		Clock:          func() time.Time { return today },
 	}
 
@@ -181,14 +181,15 @@ func TestNotifier_NoSmsWhenNoCollectionsAndNotRegularDay(t *testing.T) {
 	assert.Len(t, results, 1)
 	r := results[0]
 	assert.Nil(t, r.Error)
-	assert.False(t, r.SMSSent)
+	assert.False(t, r.Sent)
+	assert.Empty(t, r.Message)
 	assert.Equal(t, 0, len(r.Collections))
-	assert.Len(t, mockSMS.calls, 0)
+	assert.Len(t, sender.calls, 0)
 }
 
 func TestNotifier_ScraperErrorContinuesOtherLocations(t *testing.T) {
 	today := time.Date(2024, 1, 15, 10, 0, 0, 0, time.UTC)   // Monday
-	tomorrow := time.Date(2024, 1, 16, 0, 0, 0, 0, time.UTC)  // Tuesday
+	tomorrow := time.Date(2024, 1, 16, 0, 0, 0, 0, time.UTC) // Tuesday
 
 	failScr := &mockScraper{err: errors.New("scraper failed")}
 	okScr := &mockScraper{
@@ -196,20 +197,18 @@ func TestNotifier_ScraperErrorContinuesOtherLocations(t *testing.T) {
 			{Type: "Recycling", CollectionTime: tomorrow},
 		},
 	}
-	mockSMS := &mockSMSClient{}
+	sender := &mockSender{}
 
 	notifier := &Notifier{
 		ScraperFactory: newMockFactory(map[string]*mockScraper{
 			"bracknell": failScr,
 			"wokingham": okScr,
 		}),
-		SMSClient: mockSMS,
-		Clock:     func() time.Time { return today },
+		Sender: sender,
+		Clock:  func() time.Time { return today },
 	}
 
 	cfg := config.Config{
-		FromNumber: "+1234567890",
-		ToNumber:   "+0987654321",
 		Locations: []config.Location{
 			{Label: "Home", Scraper: "bracknell", PostCode: "RG12 1AB", AddressCode: "12345", CollectionDays: []config.CollectionDay{{Day: time.Tuesday, Types: []string{"General Waste"}, EveryNWeeks: 1}}},
 			{Label: "Office", Scraper: "wokingham", PostCode: "RG42 2XY", AddressCode: "67890", CollectionDays: []config.CollectionDay{{Day: time.Tuesday, Types: []string{"General Waste"}, EveryNWeeks: 1}}},
@@ -222,24 +221,24 @@ func TestNotifier_ScraperErrorContinuesOtherLocations(t *testing.T) {
 	assert.NotNil(t, results[0].Error)
 	assert.Contains(t, results[0].Error.Error(), "scraper failed")
 	assert.Nil(t, results[1].Error)
-	assert.True(t, results[1].SMSSent)
-	assert.Len(t, mockSMS.calls, 1)
+	assert.True(t, results[1].Sent)
+	assert.Len(t, sender.calls, 1)
 }
 
-func TestNotifier_SmsErrorRecordedInResult(t *testing.T) {
+func TestNotifier_SendErrorRecordedInResult(t *testing.T) {
 	today := time.Date(2024, 1, 15, 10, 0, 0, 0, time.UTC)   // Monday
-	tomorrow := time.Date(2024, 1, 16, 0, 0, 0, 0, time.UTC)  // Tuesday
+	tomorrow := time.Date(2024, 1, 16, 0, 0, 0, 0, time.UTC) // Tuesday
 
 	mockScr := &mockScraper{
 		binTimes: []scraper.BinTime{
 			{Type: "General Waste", CollectionTime: tomorrow},
 		},
 	}
-	mockSMS := &mockSMSClient{err: errors.New("SMS send failed")}
+	sender := &mockSender{err: errors.New("send failed")}
 
 	notifier := &Notifier{
 		ScraperFactory: newMockFactory(map[string]*mockScraper{"bracknell": mockScr}),
-		SMSClient:      mockSMS,
+		Sender:         sender,
 		Clock:          func() time.Time { return today },
 	}
 
@@ -248,7 +247,41 @@ func TestNotifier_SmsErrorRecordedInResult(t *testing.T) {
 
 	assert.Len(t, results, 1)
 	assert.NotNil(t, results[0].Error)
-	assert.Contains(t, results[0].Error.Error(), "SMS send failed")
+	assert.ErrorContains(t, results[0].Error, "send failed")
+	assert.ErrorContains(t, results[0].Error, "notification error")
+	assert.False(t, results[0].Sent)
+	assert.Equal(t, "Home: Tomorrows bin collections are: General Waste", sender.calls[0].body)
+}
+
+func TestNotifier_SendFailureContinuesOtherLocations(t *testing.T) {
+	today := time.Date(2024, 1, 15, 10, 0, 0, 0, time.UTC)
+	tomorrow := time.Date(2024, 1, 16, 0, 0, 0, 0, time.UTC)
+	sender := &mockSender{errs: []error{errors.New("first send failed"), nil}}
+	notifier := &Notifier{
+		ScraperFactory: newMockFactory(map[string]*mockScraper{
+			"bracknell": {binTimes: []scraper.BinTime{{Type: "General Waste", CollectionTime: tomorrow}}},
+			"wokingham": {binTimes: []scraper.BinTime{{Type: "Recycling", CollectionTime: tomorrow}}},
+		}),
+		Sender: sender,
+		Clock:  func() time.Time { return today },
+	}
+	cfg := createTestConfig()
+	cfg.Locations = append(cfg.Locations, config.Location{
+		Label: "Office", Scraper: "wokingham", PostCode: "RG42 2XY", AddressCode: "67890",
+		CollectionDays: []config.CollectionDay{{Day: time.Tuesday, Types: []string{"Recycling"}, EveryNWeeks: 1}},
+	})
+
+	results := notifier.Run(cfg)
+	if assert.Len(t, results, 2) {
+		assert.ErrorContains(t, results[0].Error, "first send failed")
+		assert.False(t, results[0].Sent)
+		assert.NoError(t, results[1].Error)
+		assert.True(t, results[1].Sent)
+	}
+	assert.Equal(t, []sendCall{
+		{body: "Home: Tomorrows bin collections are: General Waste"},
+		{body: "Office: Tomorrows bin collections are: Recycling"},
+	}, sender.calls)
 }
 
 func TestNotifier_UsesTodayDateFromConfig(t *testing.T) {
@@ -260,11 +293,11 @@ func TestNotifier_UsesTodayDateFromConfig(t *testing.T) {
 			{Type: "General Waste", CollectionTime: tomorrow},
 		},
 	}
-	mockSMS := &mockSMSClient{}
+	sender := &mockSender{}
 
 	notifier := &Notifier{
 		ScraperFactory: newMockFactory(map[string]*mockScraper{"bracknell": mockScr}),
-		SMSClient:      mockSMS,
+		Sender:         sender,
 		Clock:          clock,
 	}
 
@@ -274,17 +307,17 @@ func TestNotifier_UsesTodayDateFromConfig(t *testing.T) {
 
 	assert.Len(t, results, 1)
 	assert.Nil(t, results[0].Error)
-	assert.True(t, results[0].SMSSent)
+	assert.True(t, results[0].Sent)
 	assert.Contains(t, results[0].Message, "General Waste")
 }
 
 func TestNotifier_InvalidTodayDateReturnsError(t *testing.T) {
 	mockScr := &mockScraper{binTimes: []scraper.BinTime{}}
-	mockSMS := &mockSMSClient{}
+	sender := &mockSender{}
 
 	notifier := &Notifier{
 		ScraperFactory: newMockFactory(map[string]*mockScraper{"bracknell": mockScr}),
-		SMSClient:      mockSMS,
+		Sender:         sender,
 		Clock:          func() time.Time { return time.Now() },
 	}
 
@@ -297,20 +330,20 @@ func TestNotifier_InvalidTodayDateReturnsError(t *testing.T) {
 	assert.Contains(t, results[0].Error.Error(), "invalid today date")
 }
 
-func TestNotifier_DryRunPassedToSmsClient(t *testing.T) {
+func TestNotifier_DryRunPassedToSender(t *testing.T) {
 	today := time.Date(2024, 1, 15, 10, 0, 0, 0, time.UTC)   // Monday
-	tomorrow := time.Date(2024, 1, 16, 0, 0, 0, 0, time.UTC)  // Tuesday
+	tomorrow := time.Date(2024, 1, 16, 0, 0, 0, 0, time.UTC) // Tuesday
 
 	mockScr := &mockScraper{
 		binTimes: []scraper.BinTime{
 			{Type: "General Waste", CollectionTime: tomorrow},
 		},
 	}
-	mockSMS := &mockSMSClient{}
+	sender := &mockSender{}
 
 	notifier := &Notifier{
 		ScraperFactory: newMockFactory(map[string]*mockScraper{"bracknell": mockScr}),
-		SMSClient:      mockSMS,
+		Sender:         sender,
 		Clock:          func() time.Time { return today },
 	}
 
@@ -320,13 +353,15 @@ func TestNotifier_DryRunPassedToSmsClient(t *testing.T) {
 
 	assert.Len(t, results, 1)
 	assert.Nil(t, results[0].Error)
-	assert.Len(t, mockSMS.calls, 1)
-	assert.True(t, mockSMS.calls[0].dryRun)
+	assert.Len(t, sender.calls, 1)
+	assert.True(t, sender.calls[0].dryRun)
+	assert.True(t, results[0].Sent)
+	assert.Equal(t, "Home: Tomorrows bin collections are: General Waste", sender.calls[0].body)
 }
 
 func TestNotifier_MultipleLocations(t *testing.T) {
 	today := time.Date(2024, 1, 15, 10, 0, 0, 0, time.UTC)   // Monday
-	tomorrow := time.Date(2024, 1, 16, 0, 0, 0, 0, time.UTC)  // Tuesday
+	tomorrow := time.Date(2024, 1, 16, 0, 0, 0, 0, time.UTC) // Tuesday
 
 	homeScraper := &mockScraper{
 		binTimes: []scraper.BinTime{
@@ -338,20 +373,18 @@ func TestNotifier_MultipleLocations(t *testing.T) {
 			{Type: "Recycling", CollectionTime: tomorrow},
 		},
 	}
-	mockSMS := &mockSMSClient{}
+	sender := &mockSender{}
 
 	notifier := &Notifier{
 		ScraperFactory: newMockFactory(map[string]*mockScraper{
 			"bracknell": homeScraper,
 			"wokingham": officeScraper,
 		}),
-		SMSClient: mockSMS,
-		Clock:     func() time.Time { return today },
+		Sender: sender,
+		Clock:  func() time.Time { return today },
 	}
 
 	cfg := config.Config{
-		FromNumber: "+1234567890",
-		ToNumber:   "+0987654321",
 		Locations: []config.Location{
 			{Label: "Home", Scraper: "bracknell", PostCode: "RG12 1AB", AddressCode: "12345", CollectionDays: []config.CollectionDay{{Day: time.Tuesday, Types: []string{"General Waste"}, EveryNWeeks: 1}}},
 			{Label: "Office", Scraper: "wokingham", PostCode: "RG42 2XY", AddressCode: "67890", CollectionDays: []config.CollectionDay{{Day: time.Tuesday, Types: []string{"General Waste"}, EveryNWeeks: 1}}},
@@ -363,25 +396,23 @@ func TestNotifier_MultipleLocations(t *testing.T) {
 	assert.Len(t, results, 2)
 	assert.Nil(t, results[0].Error)
 	assert.Nil(t, results[1].Error)
-	assert.True(t, results[0].SMSSent)
-	assert.True(t, results[1].SMSSent)
-	assert.Len(t, mockSMS.calls, 2)
-	assert.Contains(t, mockSMS.calls[0].body, "Home:")
-	assert.Contains(t, mockSMS.calls[1].body, "Office:")
+	assert.True(t, results[0].Sent)
+	assert.True(t, results[1].Sent)
+	assert.Len(t, sender.calls, 2)
+	assert.Equal(t, "Home: Tomorrows bin collections are: General Waste", sender.calls[0].body)
+	assert.Equal(t, "Office: Tomorrows bin collections are: Recycling", sender.calls[1].body)
 }
 
 func TestNotifier_UnknownScraperRecordsError(t *testing.T) {
-	mockSMS := &mockSMSClient{}
+	sender := &mockSender{}
 
 	notifier := &Notifier{
 		ScraperFactory: newMockFactory(map[string]*mockScraper{}),
-		SMSClient:      mockSMS,
+		Sender:         sender,
 		Clock:          func() time.Time { return time.Now() },
 	}
 
 	cfg := config.Config{
-		FromNumber: "+1234567890",
-		ToNumber:   "+0987654321",
 		Locations: []config.Location{
 			{Label: "Home", Scraper: "unknown", PostCode: "RG12 1AB", AddressCode: "12345", CollectionDays: []config.CollectionDay{{Day: time.Tuesday, Types: []string{"General Waste"}, EveryNWeeks: 1}}},
 		},
@@ -401,17 +432,15 @@ func TestNotifier_FortnightlyOnWeekSendsWarning(t *testing.T) {
 	mockScr := &mockScraper{
 		binTimes: []scraper.BinTime{},
 	}
-	mockSMS := &mockSMSClient{}
+	sender := &mockSender{}
 
 	notifier := &Notifier{
 		ScraperFactory: newMockFactory(map[string]*mockScraper{"bracknell": mockScr}),
-		SMSClient:      mockSMS,
+		Sender:         sender,
 		Clock:          func() time.Time { return today },
 	}
 
 	cfg := config.Config{
-		FromNumber: "+1234567890",
-		ToNumber:   "+0987654321",
 		Locations: []config.Location{
 			{
 				Label:       "Home",
@@ -434,8 +463,9 @@ func TestNotifier_FortnightlyOnWeekSendsWarning(t *testing.T) {
 
 	assert.Len(t, results, 1)
 	assert.Nil(t, results[0].Error)
-	assert.True(t, results[0].SMSSent)
-	assert.Contains(t, results[0].Message, "Expected Garden Waste collection tomorrow (Friday)")
+	assert.True(t, results[0].Sent)
+	assert.Equal(t, "Home: Expected Garden Waste collection tomorrow (Friday) but none scheduled.", results[0].Message)
+	assert.Equal(t, results[0].Message, sender.calls[0].body)
 }
 
 func TestNotifier_FortnightlyOffWeekNoMessage(t *testing.T) {
@@ -445,17 +475,15 @@ func TestNotifier_FortnightlyOffWeekNoMessage(t *testing.T) {
 	mockScr := &mockScraper{
 		binTimes: []scraper.BinTime{},
 	}
-	mockSMS := &mockSMSClient{}
+	sender := &mockSender{}
 
 	notifier := &Notifier{
 		ScraperFactory: newMockFactory(map[string]*mockScraper{"bracknell": mockScr}),
-		SMSClient:      mockSMS,
+		Sender:         sender,
 		Clock:          func() time.Time { return today },
 	}
 
 	cfg := config.Config{
-		FromNumber: "+1234567890",
-		ToNumber:   "+0987654321",
 		Locations: []config.Location{
 			{
 				Label:       "Home",
@@ -478,30 +506,28 @@ func TestNotifier_FortnightlyOffWeekNoMessage(t *testing.T) {
 
 	assert.Len(t, results, 1)
 	assert.Nil(t, results[0].Error)
-	assert.False(t, results[0].SMSSent)
-	assert.Len(t, mockSMS.calls, 0)
+	assert.False(t, results[0].Sent)
+	assert.Len(t, sender.calls, 0)
 }
 
 func TestNotifier_MultipleCollectionDaysWarnings(t *testing.T) {
 	today := time.Date(2024, 1, 15, 10, 0, 0, 0, time.UTC)   // Monday
-	nextWeek := time.Date(2024, 1, 22, 0, 0, 0, 0, time.UTC)  // Monday +1 week
+	nextWeek := time.Date(2024, 1, 22, 0, 0, 0, 0, time.UTC) // Monday +1 week
 
 	mockScr := &mockScraper{
 		binTimes: []scraper.BinTime{
 			{Type: "General Waste", CollectionTime: nextWeek},
 		},
 	}
-	mockSMS := &mockSMSClient{}
+	sender := &mockSender{}
 
 	notifier := &Notifier{
 		ScraperFactory: newMockFactory(map[string]*mockScraper{"bracknell": mockScr}),
-		SMSClient:      mockSMS,
+		Sender:         sender,
 		Clock:          func() time.Time { return today },
 	}
 
 	cfg := config.Config{
-		FromNumber: "+1234567890",
-		ToNumber:   "+0987654321",
 		Locations: []config.Location{
 			{
 				Label:       "Home",
@@ -520,8 +546,10 @@ func TestNotifier_MultipleCollectionDaysWarnings(t *testing.T) {
 
 	assert.Len(t, results, 1)
 	assert.Nil(t, results[0].Error)
-	assert.True(t, results[0].SMSSent)
-	assert.Len(t, mockSMS.calls, 2)
-	assert.Contains(t, mockSMS.calls[0].body, "Recycling")
-	assert.Contains(t, mockSMS.calls[1].body, "Food Waste")
+	assert.True(t, results[0].Sent)
+	assert.Len(t, sender.calls, 2)
+	first := "Home: Expected Recycling collection tomorrow (Tuesday) but none scheduled."
+	second := "Home: Expected Food Waste collection tomorrow (Tuesday) but none scheduled."
+	assert.Equal(t, []sendCall{{body: first}, {body: second}}, sender.calls)
+	assert.Equal(t, first+"; "+second, results[0].Message)
 }

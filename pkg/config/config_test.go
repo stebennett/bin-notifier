@@ -19,6 +19,81 @@ func writeConfigFile(t *testing.T, content string) string {
 	return path
 }
 
+const validLocationYAML = `
+locations:
+  - label: Home
+    scraper: bracknell
+    postcode: "RG12 1AB"
+    address_code: "12345"
+    collection_days:
+      - day: tuesday
+        types: ["Recycling"]
+`
+
+// Existing location-validation tests exercise notifier config with inert credentials.
+func loadConfigWithTelegramEnv(t *testing.T, path string) (Config, error) {
+	t.Helper()
+	t.Setenv("BN_TELEGRAM_BOT_TOKEN", "dummy-bot-token")
+	t.Setenv("BN_TELEGRAM_CHAT_ID", "-1000123456789")
+	return LoadConfig(path)
+}
+
+func TestLoadConfig_TelegramEnvWithoutPhoneNumbers(t *testing.T) {
+	t.Setenv("BN_TELEGRAM_BOT_TOKEN", "dummy-bot-token")
+	t.Setenv("BN_TELEGRAM_CHAT_ID", "-1000123456789")
+	t.Setenv("BN_FROM_NUMBER", "")
+	t.Setenv("BN_TO_NUMBER", "")
+
+	cfg, err := LoadConfig(writeConfigFile(t, validLocationYAML))
+	require.NoError(t, err)
+	require.Len(t, cfg.Locations, 1)
+	assert.Equal(t, "Home", cfg.Locations[0].Label)
+	assert.Equal(t, "dummy-bot-token", cfg.TelegramBotToken)
+	assert.Equal(t, "-1000123456789", cfg.TelegramChatID)
+}
+
+func TestLoadConfig_TelegramMissingRequiredEnv(t *testing.T) {
+	for _, tc := range []struct {
+		name, token, chatID, missing string
+		unset                        bool
+	}{
+		{name: "empty token", chatID: "-1000123456789", missing: "BN_TELEGRAM_BOT_TOKEN"},
+		{name: "empty chat ID", token: "dummy-bot-token", missing: "BN_TELEGRAM_CHAT_ID"},
+		{name: "both empty", missing: "BN_TELEGRAM_BOT_TOKEN"},
+		{name: "unset token", chatID: "-1000123456789", missing: "BN_TELEGRAM_BOT_TOKEN", unset: true},
+		{name: "unset chat ID", token: "dummy-bot-token", missing: "BN_TELEGRAM_CHAT_ID", unset: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("BN_TELEGRAM_BOT_TOKEN", tc.token)
+			t.Setenv("BN_TELEGRAM_CHAT_ID", tc.chatID)
+			if tc.unset {
+				if tc.token == "" {
+					require.NoError(t, os.Unsetenv("BN_TELEGRAM_BOT_TOKEN"))
+				} else {
+					require.NoError(t, os.Unsetenv("BN_TELEGRAM_CHAT_ID"))
+				}
+			}
+			t.Setenv("BN_FROM_NUMBER", "+440000000000")
+			t.Setenv("BN_TO_NUMBER", "+441111111111")
+			_, err := LoadConfig(writeConfigFile(t, validLocationYAML))
+			require.Error(t, err)
+			assert.ErrorContains(t, err, tc.missing)
+			assert.NotContains(t, err.Error(), "dummy-bot-token")
+			assert.NotContains(t, err.Error(), "-1000123456789")
+		})
+	}
+}
+
+func TestLoadConfig_TelegramIgnoresLegacyPhoneYAML(t *testing.T) {
+	t.Setenv("BN_TELEGRAM_BOT_TOKEN", "dummy-bot-token")
+	t.Setenv("BN_TELEGRAM_CHAT_ID", "-1000123456789")
+	t.Setenv("BN_FROM_NUMBER", "")
+	t.Setenv("BN_TO_NUMBER", "")
+
+	_, err := LoadConfig(writeConfigFile(t, "from_number: \"+440000000000\"\nto_number: \"+441111111111\"\n"+validLocationYAML))
+	require.NoError(t, err)
+}
+
 func TestLoadConfig_ValidMultipleLocations(t *testing.T) {
 	path := writeConfigFile(t, `
 from_number: "+441234567890"
@@ -40,12 +115,12 @@ locations:
         types: ["Recycling"]
 `)
 
-	cfg, err := LoadConfig(path)
+	cfg, err := loadConfigWithTelegramEnv(t, path)
 
 	assert.NoError(t, err)
-	assert.Equal(t, "+441234567890", cfg.FromNumber)
-	assert.Equal(t, "+449876543210", cfg.ToNumber)
 	assert.Len(t, cfg.Locations, 2)
+	assert.Equal(t, "dummy-bot-token", cfg.TelegramBotToken)
+	assert.Equal(t, "-1000123456789", cfg.TelegramChatID)
 
 	assert.Equal(t, "Home", cfg.Locations[0].Label)
 	assert.Equal(t, "bracknell", cfg.Locations[0].Scraper)
@@ -73,7 +148,7 @@ locations:
         types: ["General Waste"]
 `)
 
-	cfg, err := LoadConfig(path)
+	cfg, err := loadConfigWithTelegramEnv(t, path)
 	assert.NoError(t, err)
 	assert.Equal(t, time.Wednesday, cfg.Locations[0].CollectionDays[0].Day)
 }
@@ -92,7 +167,7 @@ locations:
         types: ["General Waste"]
 `)
 
-	_, err := LoadConfig(path)
+	_, err := loadConfigWithTelegramEnv(t, path)
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "invalid weekday")
 }
@@ -103,34 +178,6 @@ func TestLoadConfig_MissingRequiredFields(t *testing.T) {
 		yaml    string
 		errText string
 	}{
-		{
-			name: "missing from_number",
-			yaml: `
-to_number: "+449876543210"
-locations:
-  - label: Home
-    scraper: bracknell
-    postcode: "RG12 1AB"
-    address_code: "12345"
-    collection_days:
-      - day: tuesday
-        types: ["General Waste"]`,
-			errText: "from_number is required",
-		},
-		{
-			name: "missing to_number",
-			yaml: `
-from_number: "+441234567890"
-locations:
-  - label: Home
-    scraper: bracknell
-    postcode: "RG12 1AB"
-    address_code: "12345"
-    collection_days:
-      - day: tuesday
-        types: ["General Waste"]`,
-			errText: "to_number is required",
-		},
 		{
 			name: "no locations",
 			yaml: `
@@ -306,7 +353,7 @@ locations:
 			t.Setenv("BN_FROM_NUMBER", "")
 			t.Setenv("BN_TO_NUMBER", "")
 			path := writeConfigFile(t, test.yaml)
-			_, err := LoadConfig(path)
+			_, err := loadConfigWithTelegramEnv(t, path)
 			assert.Error(t, err)
 			assert.Contains(t, err.Error(), test.errText)
 		})
@@ -320,7 +367,7 @@ func TestLoadConfig_FileNotFound(t *testing.T) {
 
 func TestLoadConfig_InvalidYAML(t *testing.T) {
 	path := writeConfigFile(t, `{{{invalid yaml`)
-	_, err := LoadConfig(path)
+	_, err := loadConfigWithTelegramEnv(t, path)
 	assert.Error(t, err)
 }
 
@@ -341,7 +388,7 @@ locations:
         reference_date: "2026-01-02"
         types: ["Garden Waste"]
 `)
-	cfg, err := LoadConfig(path)
+	cfg, err := loadConfigWithTelegramEnv(t, path)
 	assert.NoError(t, err)
 	assert.Len(t, cfg.Locations[0].CollectionDays, 2)
 	cd0 := cfg.Locations[0].CollectionDays[0]
@@ -356,7 +403,7 @@ locations:
 	assert.Equal(t, "2026-01-02", cd1.ReferenceDate)
 }
 
-func TestLoadConfig_PhoneNumbersFromEnvVars(t *testing.T) {
+func TestLoadConfig_LegacyPhoneEnvIsIgnored(t *testing.T) {
 	yaml := `
 locations:
   - label: Home
@@ -371,13 +418,13 @@ locations:
 	t.Setenv("BN_TO_NUMBER", "+441111111111")
 
 	path := writeConfigFile(t, yaml)
-	cfg, err := LoadConfig(path)
+	cfg, err := loadConfigWithTelegramEnv(t, path)
 	assert.NoError(t, err)
-	assert.Equal(t, "+440000000000", cfg.FromNumber)
-	assert.Equal(t, "+441111111111", cfg.ToNumber)
+	assert.Equal(t, "dummy-bot-token", cfg.TelegramBotToken)
+	assert.Equal(t, "-1000123456789", cfg.TelegramChatID)
 }
 
-func TestLoadConfig_YAMLPhoneNumbersTakePrecedenceOverEnv(t *testing.T) {
+func TestLoadConfig_LegacyPhoneYAMLAndEnvAreIgnored(t *testing.T) {
 	yaml := `
 from_number: "+441234567890"
 to_number: "+449876543210"
@@ -394,10 +441,10 @@ locations:
 	t.Setenv("BN_TO_NUMBER", "+441111111111")
 
 	path := writeConfigFile(t, yaml)
-	cfg, err := LoadConfig(path)
+	cfg, err := loadConfigWithTelegramEnv(t, path)
 	assert.NoError(t, err)
-	assert.Equal(t, "+441234567890", cfg.FromNumber)
-	assert.Equal(t, "+449876543210", cfg.ToNumber)
+	assert.Equal(t, "dummy-bot-token", cfg.TelegramBotToken)
+	assert.Equal(t, "-1000123456789", cfg.TelegramChatID)
 }
 
 func TestLoadConfig_EveryNWeeksDefaultsTo1(t *testing.T) {
@@ -413,7 +460,7 @@ locations:
       - day: tuesday
         types: ["Recycling"]
 `)
-	cfg, err := LoadConfig(path)
+	cfg, err := loadConfigWithTelegramEnv(t, path)
 	assert.NoError(t, err)
 	assert.Equal(t, 1, cfg.Locations[0].CollectionDays[0].EveryNWeeks)
 }
@@ -478,7 +525,7 @@ func TestParseFlags_FlagOverridesEnv(t *testing.T) {
 	assert.Equal(t, "/flag/config.yaml", flags.ConfigFile)
 }
 
-func TestLoadConfigForMCP_SkipsPhoneValidation(t *testing.T) {
+func TestLoadConfig_MCPRequiresOnlyLocations(t *testing.T) {
 	path := writeConfigFile(t, `
 locations:
   - label: Home
@@ -491,12 +538,16 @@ locations:
 `)
 	t.Setenv("BN_FROM_NUMBER", "")
 	t.Setenv("BN_TO_NUMBER", "")
+	t.Setenv("BN_TELEGRAM_BOT_TOKEN", "")
+	t.Setenv("BN_TELEGRAM_CHAT_ID", "")
 
 	cfg, err := LoadConfigForMCP(path)
 	assert.NoError(t, err)
 	assert.Len(t, cfg.Locations, 1)
 	assert.Equal(t, "Home", cfg.Locations[0].Label)
 	assert.Equal(t, time.Tuesday, cfg.Locations[0].CollectionDays[0].Day)
+	assert.Empty(t, cfg.TelegramBotToken)
+	assert.Empty(t, cfg.TelegramChatID)
 }
 
 func TestLoadConfigForMCP_StillValidatesLocations(t *testing.T) {

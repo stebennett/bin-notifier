@@ -1,5 +1,6 @@
-# Example config for testing the MCP server
-# No phone numbers needed for MCP server (LoadConfigForMCP skips that validation)
+# Example locations config for the MCP server and notifier.
+# MCP needs only locations. The notifier additionally requires env-only
+# BN_TELEGRAM_BOT_TOKEN and BN_TELEGRAM_CHAT_ID (not stored in YAML).
 
 locations:
   - label: Home

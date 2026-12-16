@@ -21,15 +21,15 @@ type BinScraper interface {
 	ScrapeBinTimes(postcode string, address string) ([]scraper.BinTime, error)
 }
 
-// SMSClient is an interface for sending SMS messages.
-type SMSClient interface {
-	SendSms(from string, to string, body string, dryRun bool) error
+// Sender delivers a notification message or previews it in dry-run mode.
+type Sender interface {
+	Send(body string, dryRun bool) error
 }
 
 // Notifier orchestrates the bin collection notification workflow.
 type Notifier struct {
 	ScraperFactory ScraperFactory
-	SMSClient      SMSClient
+	Sender         Sender
 	Clock          func() time.Time
 }
 
@@ -37,7 +37,7 @@ type Notifier struct {
 type NotificationResult struct {
 	Label       string
 	Collections []string
-	SMSSent     bool
+	Sent        bool
 	Message     string
 	Error       error
 }
@@ -92,12 +92,12 @@ func (n *Notifier) processLocation(cfg config.Config, loc config.Location, today
 		result.Message = loc.Label + ": Tomorrows bin collections are: " + strings.Join(result.Collections, ", ")
 		log.Printf("[%s] %s", loc.Label, result.Message)
 
-		err = n.SMSClient.SendSms(cfg.FromNumber, cfg.ToNumber, result.Message, cfg.DryRun)
+		err = n.Sender.Send(result.Message, cfg.DryRun)
 		if err != nil {
-			result.Error = fmt.Errorf("[%s] SMS error: %w", loc.Label, err)
+			result.Error = fmt.Errorf("[%s] notification error: %w", loc.Label, err)
 			return result
 		}
-		result.SMSSent = true
+		result.Sent = true
 	} else {
 		for _, cd := range loc.CollectionDays {
 			if tomorrow.Weekday() != cd.Day {
@@ -122,29 +122,19 @@ func (n *Notifier) processLocation(cfg config.Config, loc config.Location, today
 				result.Message = msg
 			}
 
-			err = n.SMSClient.SendSms(cfg.FromNumber, cfg.ToNumber, msg, cfg.DryRun)
+			err = n.Sender.Send(msg, cfg.DryRun)
 			if err != nil {
-				result.Error = fmt.Errorf("[%s] SMS error: %w", loc.Label, err)
+				result.Error = fmt.Errorf("[%s] notification error: %w", loc.Label, err)
 				return result
 			}
-			result.SMSSent = true
+			result.Sent = true
 		}
-		if !result.SMSSent {
+		if !result.Sent {
 			log.Printf("[%s] No collections tomorrow and not an expected collection day", loc.Label)
 		}
 	}
 
 	return result
-}
-
-// twilioSMSClientAdapter adapts TwilioClient to the SMSClient interface
-type twilioSMSClientAdapter struct {
-	client *clients.TwilioClient
-}
-
-func (a *twilioSMSClientAdapter) SendSms(from string, to string, body string, dryRun bool) error {
-	_, err := a.client.SendSms(from, to, body, dryRun)
-	return err
 }
 
 func main() {
@@ -165,8 +155,8 @@ func main() {
 		ScraperFactory: func(name string) (BinScraper, error) {
 			return scraper.NewScraper(name)
 		},
-		SMSClient: &twilioSMSClientAdapter{client: clients.NewTwilioClient()},
-		Clock:     time.Now,
+		Sender: clients.NewTelegramClient(cfg.TelegramBotToken, cfg.TelegramChatID, nil),
+		Clock:  time.Now,
 	}
 
 	results := notifier.Run(cfg)

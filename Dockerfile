@@ -17,7 +17,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -o bin-notifier ./cm
 # Runtime stage with headless Chrome
 FROM chromedp/headless-shell:stable
 
-# Install ca-certificates for HTTPS requests (Twilio API)
+# Install ca-certificates for HTTPS requests (Telegram Bot API)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/*
