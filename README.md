@@ -162,10 +162,11 @@ BN_TELEGRAM_BOT_TOKEN=dummy-bot-token BN_TELEGRAM_CHAT_ID=dummy-chat-id \
 
 ### Override Today's Date
 
-Useful for testing specific scenarios:
+Preview a specific scenario without calling the Telegram API. Use inert credentials for the dry run:
 
 ```bash
-./bin-notifier -c config.yaml -d "2026-01-15"
+BN_TELEGRAM_BOT_TOKEN=dummy-bot-token BN_TELEGRAM_CHAT_ID=dummy-chat-id \
+  ./bin-notifier -c config.yaml -d "2026-01-15" -x
 ```
 
 ### Docker
