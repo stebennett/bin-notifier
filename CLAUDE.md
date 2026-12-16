@@ -8,15 +8,16 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 # Build the application
 go build -o bin-notifier ./cmd/notifier
 
-# Run the application (requires config.yaml)
+# Live run (requires config.yaml, securely provisioned Telegram env vars, and recipient approval)
 go run cmd/notifier/main.go -c config.yaml
 
 # Run with dry-run mode (no Telegram API call; inert env values satisfy validation)
 BN_TELEGRAM_BOT_TOKEN=dummy-bot-token BN_TELEGRAM_CHAT_ID=dummy-chat-id \
   go run ./cmd/notifier -c config.yaml -x
 
-# Run with a specific date (for testing date logic)
-go run cmd/notifier/main.go -c config.yaml -d 2024-01-15
+# Test date logic without calling Telegram
+BN_TELEGRAM_BOT_TOKEN=dummy-bot-token BN_TELEGRAM_CHAT_ID=dummy-chat-id \
+  go run ./cmd/notifier -c config.yaml -d 2024-01-15 -x
 
 # Run tests
 go test ./...
@@ -66,7 +67,7 @@ The recipient must start the bot before live delivery. Keep real values in the e
 - `BN_DRY_RUN` - Set to `true` for dry-run mode
 - `BN_TODAY_DATE` - Override today's date (YYYY-MM-DD)
 
-CLI flags take precedence over environment variables.
+CLI flags take precedence over the optional config, dry-run, and date environment defaults; the bot credentials are environment-only.
 
 ## Architecture
 
