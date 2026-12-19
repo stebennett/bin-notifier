@@ -4,7 +4,7 @@ go 1.27
 
 require (
 	github.com/chromedp/chromedp v0.24.8
-	github.com/mark3labs/mcp-go v1.9.0
+	github.com/mark3labs/mcp-go v1.10.0
 	github.com/stretchr/testify v1.12.1
 	gopkg.in/yaml.v3 v3.0.1
 )
